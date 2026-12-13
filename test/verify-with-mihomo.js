@@ -282,48 +282,73 @@ async function ensureMihomo() {
  * 生成全部测试用例。
  *
  * 样例来源：
- *   samples/mock-sub.yaml  随仓库提交，覆盖全部协议与地区边界（必需）
- *   samples/订阅.txt       本地真实订阅，不入库（可选，有就用真实数据再跑一轮）
+ *   test/fixtures/mock-sub.js  随仓库提交的模拟订阅，覆盖全部协议与地区边界（必需）
+ *   samples/订阅.txt           本地真实订阅，不入库（可选，有就用真实数据再跑一轮）
+ *                              （samples/ 已被 .gitignore 排除，仅本地自用）
  */
 function buildCases() {
-	const REQUIRED = 'samples/mock-sub.yaml';
-	if (!fs.existsSync(path.join(ROOT, REQUIRED))) {
-		throw new Error(`缺少测试样例 ${REQUIRED}（应随仓库提交，请检查是否被误删）`);
-	}
+	const { MOCK_SUBSCRIPTION } = require('./fixtures/mock-sub');
 
 	const samples = [
-		{ file: REQUIRED, label: 'mock' },
-		{ file: 'samples/订阅.txt', label: 'real' },
-	].filter(s => fs.existsSync(path.join(ROOT, s.file)));
+		{ label: 'mock', content: MOCK_SUBSCRIPTION },
+		{
+			label: 'real',
+			content: fs.existsSync(path.join(ROOT, 'samples', '订阅.txt'))
+				? fs.readFileSync(path.join(ROOT, 'samples', '订阅.txt'), 'utf8')
+				: null,
+		},
+	].filter(s => s.content);
 
 	const cases = [];
-	for (const { file, label } of samples) {
-		const content = fs.readFileSync(path.join(ROOT, file), 'utf8');
+	for (const { label, content } of samples) {
 		const proxies = parseSubscription(content);
-		const off = ALL_RULE_IDS.map(id => ({ ruleId: id, enabled: false }));
+
+		// 分组清单是权威列表：每个变体都必须给出完整清单，
+		// 缺项 = 该分组不生成（这正是配置页「删除分组」的语义）。
+		const allGroups = () => [
+			{ builtin: 'select' },
+			{ builtin: 'auto' },
+			{ builtin: 'domestic' },
+			{ builtin: 'regions', enabled: true },
+			...ALL_RULE_IDS.map(id => ({ ruleId: id })),
+			{ builtin: 'fallback' },
+		];
+		const setBuiltin = (list, key, patch) =>
+			list.map(g => (g.builtin === key ? { ...g, ...patch } : g));
+		const setRule = (list, id, patch) =>
+			list.map(g => (g.ruleId === id ? { ...g, ...patch } : g));
 
 		const variants = [
 			['默认', undefined],
-			['地区组开', [{ builtin: 'regions', enabled: true }]],
-			['地区组select', [{ builtin: 'regions', enabled: true, type: 'select' }]],
-			['中国大陆关', [{ builtin: 'domestic', enabled: false }]],
+			['地区组开', allGroups()],
+			['地区组select', setBuiltin(allGroups(), 'regions', { type: 'select' })],
+			['中国大陆关', setBuiltin(allGroups(), 'domestic', { enabled: false })],
 			[
 				'关部分规则组',
-				[
-					{ ruleId: 'github', enabled: false },
-					{ ruleId: 'netflix', enabled: false },
-				],
+				setRule(setRule(allGroups(), 'github', { enabled: false }), 'netflix', {
+					enabled: false,
+				}),
 			],
-			['全关规则组', off],
+			['全关规则组', allGroups().map(g => (g.ruleId ? { ...g, enabled: false } : g))],
 			[
 				'全部关',
-				[
-					{ builtin: 'regions', enabled: false },
-					{ builtin: 'domestic', enabled: false },
-					...off,
-				],
+				allGroups().map(g =>
+					g.ruleId || g.builtin === 'regions' || g.builtin === 'domestic'
+						? { ...g, enabled: false }
+						: g,
+				),
 			],
 			['空userGroups', []],
+			[
+				'自定义规则',
+				setRule(allGroups(), 'openai', {
+					rules: [
+						{ type: 'DOMAIN', value: 'chatgpt.com' },
+						{ type: 'DOMAIN-SUFFIX', value: 'openai.com', target: 'DIRECT' },
+					],
+				}),
+			],
+			['分组改名', setRule(allGroups(), 'telegram', { name: '💬 Telegram 自定义' })],
 		];
 
 		for (const [name, userGroups] of variants) {

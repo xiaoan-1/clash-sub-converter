@@ -1,14 +1,14 @@
 /**
  * 订阅元信息解析
  *
- * 机场通过响应头下发流量 / 到期 / 官网 / 更新间隔 / 文件名，
+ * 订阅源通过响应头下发流量 / 到期 / 官网 / 更新间隔 / 文件名，
  * 这些头要原样转发给客户端，否则 Clash 面板上的订阅详情是空白。
  */
 
 /**
  * 读取订阅源响应头。
  *
- * 部分机场为了绕过 CDN / 对象存储的限制，会给头加前缀
+ * 部分订阅源为了绕过 CDN / 对象存储的限制，会给头加前缀
  * （如 `x-amz-meta-subscription-userinfo`），因此除了精确匹配
  * 还要兼容 `*-<name>` 形式的变体。
  */
@@ -26,7 +26,7 @@ function readSubHeader(headers, name) {
 /**
  * 解析 subscription-userinfo 响应头。
  *
- * 机场把订阅的流量与到期信息放在这个头里，形如：
+ * 订阅源把流量与到期信息放在这个头里，形如：
  *   upload=1234; download=5678; total=107374182400; expire=1735660800
  * 缺失的字段不输出；无法解析时返回 null。
  *
@@ -101,7 +101,7 @@ function formatUserInfo(info) {
 		.join('; ');
 }
 
-/** 校验机场官网地址，仅允许 http(s)，防止把任意值透传给客户端 */
+/** 校验订阅官网地址，仅允许 http(s)，防止把任意值透传给客户端 */
 function sanitizeHomeUrl(value) {
 	if (!value) return '';
 	try {
@@ -117,7 +117,7 @@ function sanitizeHomeUrl(value) {
 function parseUpdateInterval(value) {
 	const num = Number(String(value || '').trim());
 	if (!Number.isFinite(num) || num <= 0) return '';
-	// 必须夹在 1~720 之间：机场发 `0.5` 时 floor 会得到 0，
+	// 必须夹在 1~720 之间：订阅源发 `0.5` 时 floor 会得到 0，
 	// 而 0 在客户端看来是「无效 / 不自动更新」，等于把这条信息变成了噪音。
 	return String(Math.min(Math.max(Math.floor(num), 1), 720));
 }

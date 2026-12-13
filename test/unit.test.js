@@ -2,7 +2,7 @@
  * 单元测试（node:test）
  *
  * 覆盖那些「出错了也不会在端到端测试里暴露」的纯函数：
- *   - SSRF 地址判定（IPv4 / IPv6 / IPv4-mapped / 数字型写法）
+ *   - 订阅地址校验（格式 / 协议白名单）
  *   - 规则出口识别（no-resolve 修饰段）
  *   - 地区识别边界（CN2 GIA 不能被当成国内）
  *   - 节点 URL 解析（IPv6 方括号 / userinfo 百分号编码）
@@ -16,75 +16,75 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
-const { validateSubscriptionUrl } = require('../src/utils/url-guard');
-const { ruleTargetOf, ruleManager } = require('../src/rule-manager');
-const { generateProxyGroups, isDomestic, getRegion } = require('../src/proxy-groups');
+// 保存测试会真的写配置文件 —— 指向临时文件，避免改动 config/default.json
+process.env.CONFIG_PATH = path.join(os.tmpdir(), `csc-unit-config-${process.pid}.json`);
+const { parseSubscriptionUrl } = require('../src/utils/url-check');
+const {
+	ruleTargetOf,
+	parseRuleInput,
+	composeRule,
+	normalizeRuleList,
+} = require('../src/rules/spec');
+const { ruleManager } = require('../src/rules');
+const { generateProxyGroups, isDomestic, getRegion } = require('../src/groups');
+const { rulePlan } = require('../src/converter/group-plan');
 const { parseNodeUrl } = require('../src/parser/utils');
-const { MAX_URLS } = require('../src/fetcher');
-const { normalizeSubscriptions, readConfig, saveConfig } = require('../src/user/user-config');
-const guests = require('../src/user/guests');
+const {
+	readConfig,
+	saveConfig,
+	resetConfig,
+	restoreGroups,
+	createCustomGroup,
+	catalog,
+	CONFIG_PATH,
+	RULES_PATH,
+} = require('../src/config/model');
 const {
 	parseUserInfo,
 	formatUserInfo,
 	parseUpdateInterval,
 	buildContentDisposition,
 } = require('../src/utils/subscription-meta');
+// ===================== 订阅地址校验 =====================
 
-// ===================== SSRF =====================
-
-test('SSRF：拒绝内网 / 回环 / 云元数据 / IPv4-mapped IPv6', () => {
-	const blocked = [
-		'http://127.0.0.1/x',
-		'http://127.1.2.3/',
-		'http://10.0.0.1/',
-		'http://172.16.0.1/',
-		'http://192.168.1.1/',
-		'http://169.254.169.254/latest/meta-data/',
-		'http://[::1]/',
-		'http://[::]/',
-		// URL 会把这类写法规范化成 127.0.0.1 —— 规范化后仍必须被拦
-		'http://2130706433/',
-		'http://0x7f.1/',
-		// IPv4-mapped IPv6：URL 会写成 [::ffff:a9fe:a9fe]，肉眼已看不出是内网
-		'http://[::ffff:169.254.169.254]/',
-		'http://[::ffff:a9fe:a9fe]/',
-		'http://[::ffff:127.0.0.1]/',
-		// ULA / link-local
-		'http://[fd00::1]/',
-		'http://[fe80::1]/',
-		// 内网域名
-		'http://localhost:8080/',
-		'http://router.local/',
-		'http://foo.internal/',
-		// 协议白名单
-		'file:///etc/passwd',
-		'gopher://example.com/',
-	];
-
-	for (const url of blocked) {
-		assert.equal(validateSubscriptionUrl(url).ok, false, url);
-	}
-});
-
-test('SSRF：允许公网地址', () => {
+test('订阅地址：只校验格式与协议，不拦内网地址', () => {
+	// 本服务仅限内网自用，不做 SSRF 防护 —— 内网订阅（NAS / 同机另一端口）
+	// 必须能直接用，否则只能整体关掉校验。
 	const allowed = [
+		'http://127.0.0.1:8080/sub',
+		'http://10.0.0.10:9000/sub',
+		'http://nas.local/',
+		'http://[::1]:8080/',
+		'http://169.254.169.254/',
 		'https://example.com/sub',
-		'http://1.1.1.1/x',
-		'https://[2606:4700::1111]/',
 		'https://sub.example.com:8443/path?token=x',
 	];
 	for (const url of allowed) {
-		assert.equal(validateSubscriptionUrl(url).ok, true, url);
+		assert.equal(parseSubscriptionUrl(url).ok, true, url);
 	}
 });
 
-test('SSRF：空地址与畸形地址返回原因而非抛错', () => {
-	const empty = validateSubscriptionUrl('');
+test('订阅地址：协议非 http(s) 一律拒绝', () => {
+	const blocked = [
+		'file:///etc/passwd',
+		'gopher://example.com/',
+		'ftp://x.com/a',
+		'data:text/plain,x',
+	];
+	for (const url of blocked) {
+		assert.equal(parseSubscriptionUrl(url).ok, false, url);
+	}
+});
+
+test('订阅地址：空地址与畸形地址返回原因而非抛错', () => {
+	const empty = parseSubscriptionUrl('');
 	assert.equal(empty.ok, false);
 	assert.equal(empty.reason, '订阅地址为空');
 
-	const broken = validateSubscriptionUrl('not a url');
+	const broken = parseSubscriptionUrl('not a url');
 	assert.equal(broken.ok, false);
 	assert.equal(broken.reason, '订阅地址格式非法');
 });
@@ -236,44 +236,322 @@ test('分组：🇨🇳 中国大陆的默认出口来自配置', () => {
 	assert.ok(cn.proxies.includes('DIRECT'));
 });
 
-// ===================== 订阅地址 =====================
+// ===================== 规则编辑 =====================
 
-test('订阅地址：去空行 / 去重 / 只留 http(s) / 限制条数', () => {
-	const out = normalizeSubscriptions([
-		'  https://a.example/sub  ',
-		'',
-		'   ',
-		'https://a.example/sub',
-		'ftp://b.example/x',
-		'file:///etc/passwd',
-		'HTTP://c.example/sub',
-		null,
-	]);
-	assert.deepEqual(out, ['https://a.example/sub', 'HTTP://c.example/sub']);
+test('规则编辑：解析与组装往返一致', () => {
+	assert.deepEqual(parseRuleInput('DOMAIN,chatgpt.com'), {
+		type: 'DOMAIN',
+		value: 'chatgpt.com',
+		target: '',
+		noResolve: false,
+	});
+	assert.deepEqual(parseRuleInput('DOMAIN,x.com,DIRECT'), {
+		type: 'DOMAIN',
+		value: 'x.com',
+		target: 'DIRECT',
+		noResolve: false,
+	});
+	assert.deepEqual(parseRuleInput('IP-CIDR,10.0.0.0/8,no-resolve'), {
+		type: 'IP-CIDR',
+		value: '10.0.0.0/8',
+		target: '',
+		noResolve: true,
+	});
 
-	// 上限与 /sub 的 MAX_URLS 一致，否则会出现「存得下、拉不到」
-	const many = Array.from({ length: MAX_URLS + 5 }, (_, i) => `https://s${i}.example/x`);
-	assert.equal(normalizeSubscriptions(many).length, MAX_URLS);
+	assert.equal(composeRule({ type: 'DOMAIN', value: 'a.com' }), 'DOMAIN,a.com');
+	assert.equal(
+		composeRule({ type: 'DOMAIN', value: 'a.com', target: 'DIRECT' }),
+		'DOMAIN,a.com,DIRECT',
+	);
+	assert.equal(
+		composeRule({ type: 'IP-CIDR', value: '10.0.0.0/8', noResolve: true }),
+		'IP-CIDR,10.0.0.0/8,no-resolve',
+	);
 });
 
-test('订阅地址：保存到访客文件后能读回，且不与基准冲突', () => {
-	// 用一个临时访客 ID，避免碰到真实用户的 guests/<IP>.json
-	const guestId = 'unit-test-tmp';
-	const subs = ['https://a.example/sub', 'https://b.example/sub'];
-	try {
-		saveConfig({ groups: [], subscriptions: subs }, guestId);
-		assert.deepEqual(readConfig(guestId).subscriptions, subs);
+test('规则编辑：非法规则被拒绝，重复规则被合并', () => {
+	assert.throws(() => normalizeRuleList([{ type: 'DOMAIN', value: 'a b.com' }]), /第 1 条规则/);
+	assert.throws(() => normalizeRuleList([{ type: 'MATCH', value: 'x' }]), /类型不支持/);
+	assert.deepEqual(
+		normalizeRuleList([
+			{ type: 'DOMAIN', value: 'a.com' },
+			{ type: 'DOMAIN', value: 'a.com' },
+		]),
+		['DOMAIN,a.com'],
+	);
+});
 
-		// 清空 = 回退到基准（default.json 的 subscriptions，默认为空）
-		saveConfig({ groups: [], subscriptions: [] }, guestId);
-		assert.deepEqual(readConfig(guestId).subscriptions, []);
+test('规则覆盖：配置里改过的规则替换内置规则，且出口跟随分组名', () => {
+	const out = ruleManager.generateRules({
+		openai: true,
+		groupNames: { openai: '🤖 自定义名' },
+		ruleOverrides: { openai: ['DOMAIN,a.com', 'DOMAIN-SUFFIX,b.com,DIRECT'] },
+	});
+	assert.ok(out.includes('DOMAIN,a.com,🤖 自定义名'));
+	// 显式出口不被覆盖
+	assert.ok(out.includes('DOMAIN-SUFFIX,b.com,DIRECT'));
+	// 未覆盖的分组规则不应出现（其余分组本次全部关闭）
+	assert.ok(!out.some(r => r.includes('chatgpt.com')));
+});
+
+// ===================== 配置清单 =====================
+
+test('配置：删除的分组不再出现在清单里，且可通过 restore 加回', () => {
+	try {
+		const cfg = readConfig();
+		assert.ok(cfg.groups.some(g => g.key === 'telegram'));
+
+		const saved = saveConfig({
+			fetch: cfg.fetch,
+			nodeFilters: cfg.nodeFilters,
+			excludeKeywords: cfg.excludeKeywords,
+			removed: ['telegram'],
+			groups: cfg.groups.filter(g => g.key !== 'telegram'),
+		});
+		assert.ok(!saved.groups.some(g => g.key === 'telegram'));
+		assert.deepEqual(saved.removedGroups.map(g => g.key), ['telegram']);
+		assert.deepEqual(
+			readConfig().groups.map(g => g.key),
+			saved.groups.map(g => g.key),
+		);
+
+		// 恢复：回到出厂位置（catalog 顺序），默认值生效
+		const restored = restoreGroups(['telegram']);
+		assert.deepEqual(restored.restored, ['telegram']);
+		assert.deepEqual(restored.config.removedGroups, []);
+		assert.equal(
+			restored.config.groups.map(g => g.key).join(','),
+			catalog().map(g => g.key).join(','),
+		);
 	} finally {
-		const file = guests.guestFile(guestId);
-		try {
-			fs.rmSync(file, { force: true });
-		} catch {
-			/* 忽略 */
+		resetConfig();
+	}
+});
+
+test('配置：出厂目录新增分组后无需同步，自动出现在清单里', () => {
+	try {
+		// 没写过任何配置时，清单就是完整出厂目录
+		const keys = readConfig().groups.map(g => g.key);
+		assert.deepEqual(keys, catalog().map(g => g.key));
+		assert.deepEqual(readConfig().removedGroups, []);
+	} finally {
+		resetConfig();
+	}
+});
+
+test('配置：内部锁定分组不可被删除', () => {
+	try {
+		const cfg = readConfig();
+		const saved = saveConfig({
+			fetch: cfg.fetch,
+			nodeFilters: cfg.nodeFilters,
+			excludeKeywords: cfg.excludeKeywords,
+			removed: ['select', 'auto', 'fallback'],
+			groups: cfg.groups,
+		});
+		assert.deepEqual(saved.removedGroups, []);
+		for (const key of ['select', 'auto', 'fallback']) {
+			assert.ok(saved.groups.some(g => g.key === key), `${key} 必须保留`);
 		}
+	} finally {
+		resetConfig();
+	}
+});
+
+test('配置：只与出厂值不同的字段才落盘', () => {
+	const fs = require('fs');
+	try {
+		const cfg = readConfig();
+		const saved = saveConfig({
+			fetch: cfg.fetch,
+			nodeFilters: cfg.nodeFilters,
+			excludeKeywords: cfg.excludeKeywords,
+			groups: cfg.groups,
+		});
+		assert.equal(saved.groups.filter(g => g.customized).length, 0);
+		// 全部为出厂值时不应写 removed / overrides
+		const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'));
+		assert.ok(!('removed' in raw), '没有删除时不写 removed');
+		assert.ok(!('overrides' in raw), '没有改动时不写 overrides');
+	} finally {
+		resetConfig();
+	}
+});
+
+test('配置：改开关 / 改名 / 改出口都只记差异', () => {
+	const fs = require('fs');
+	try {
+		const cfg = readConfig();
+		const saved = saveConfig({
+			fetch: cfg.fetch,
+			nodeFilters: cfg.nodeFilters,
+			excludeKeywords: cfg.excludeKeywords,
+			groups: cfg.groups.map(g =>
+				g.key === 'openai'
+					? { ...g, enabled: false, name: '自定义名', defaultProxy: 'DIRECT' }
+					: g,
+			),
+		});
+		const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'));
+		assert.deepEqual(raw.overrides, {
+			openai: { name: '自定义名', enabled: false, defaultProxy: 'DIRECT' },
+		});
+		const g = saved.groups.find(x => x.key === 'openai');
+		assert.equal(g.enabled, false);
+		assert.equal(g.name, '自定义名');
+		assert.equal(g.defaultProxy, 'DIRECT');
+	} finally {
+		resetConfig();
+	}
+});
+
+test('配置：修改规则后能读回，重置后恢复内置规则', () => {
+	try {
+		const cfg = readConfig();
+		const openai = cfg.groups.find(g => g.key === 'openai');
+		openai.rules = [{ type: 'DOMAIN', value: 'chatgpt.com' }];
+
+		const saved = saveConfig({
+			fetch: cfg.fetch,
+			nodeFilters: cfg.nodeFilters,
+			excludeKeywords: cfg.excludeKeywords,
+			groups: cfg.groups,
+		});
+		const after = saved.groups.find(g => g.key === 'openai');
+		assert.equal(after.customized, true);
+		assert.deepEqual(after.rules, [{ type: 'DOMAIN', value: 'chatgpt.com' }]);
+	} finally {
+		resetConfig();
+	}
+});
+
+test('配置：出厂目录覆盖全部可配置规则分组', () => {
+	const keys = catalog().map(g => g.key);
+	assert.ok(keys.includes('common') === false, 'common 是始终启用的系统规则，不生成分组');
+	assert.ok(keys.includes('openai'));
+	assert.ok(keys.includes('select'));
+	assert.equal(new Set(keys).size, keys.length, '分组 key 不能重复');
+});
+
+// ===================== 自定义分组 =====================
+
+test('自定义分组：可以创建、追加在末尾，并能带规则落盘', () => {
+	const fs = require('fs');
+	try {
+		const { id, config } = createCustomGroup({ name: '🎯 我的分组' });
+		assert.ok(/^custom-\d+$/.test(id), `id 形如 custom-N，实际 ${id}`);
+
+		const g = config.groups.find(x => x.key === id);
+		assert.ok(g, '新分组应出现在生效清单里');
+		assert.equal(g.name, '🎯 我的分组');
+		assert.equal(g.custom, true);
+		assert.equal(g.type, 'select');
+		assert.equal(g.enabled, true);
+		assert.equal(g.ruleCount, 0);
+
+		// 追加在出厂分组之后
+		assert.equal(config.groups[config.groups.length - 1].key, id);
+
+		// 落盘位置：default.json 的 custom 数组
+		const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'));
+		assert.deepEqual(raw.custom, [{ id, name: '🎯 我的分组' }]);
+
+		// 加一条规则后写进 rules.json，而不是 default.json
+		const saved = saveConfig({
+			fetch: config.fetch,
+			nodeFilters: config.nodeFilters,
+			excludeKeywords: config.excludeKeywords,
+			groups: config.groups.map(x =>
+				x.key === id ? { ...x, rules: [{ type: 'DOMAIN-SUFFIX', value: 'example.com' }] } : x,
+			),
+		});
+		const rulesRaw = JSON.parse(fs.readFileSync(RULES_PATH, 'utf-8'));
+		assert.deepEqual(rulesRaw[id], ['DOMAIN-SUFFIX,example.com']);
+		assert.equal(saved.groups.find(x => x.key === id).ruleCount, 1);
+	} finally {
+		resetConfig();
+	}
+});
+
+test('自定义分组：删除后从清单消失，规则也一并清掉', () => {
+	const fs = require('fs');
+	try {
+		const { id, config } = createCustomGroup({ name: '🎯 临时分组' });
+		saveConfig({
+			fetch: config.fetch,
+			nodeFilters: config.nodeFilters,
+			excludeKeywords: config.excludeKeywords,
+			groups: config.groups.map(x =>
+				x.key === id ? { ...x, rules: [{ type: 'DOMAIN', value: 'a.com' }] } : x,
+			),
+		});
+
+		const cur = readConfig();
+		const after = saveConfig({
+			fetch: cur.fetch,
+			nodeFilters: cur.nodeFilters,
+			excludeKeywords: cur.excludeKeywords,
+			removed: cur.removedGroups.map(g => g.key),
+			groups: cur.groups.filter(x => x.key !== id),
+		});
+		assert.ok(!after.groups.some(g => g.key === id));
+		// 规则文件里不应残留已删分组的键
+		assert.ok(!fs.existsSync(RULES_PATH), '没有规则时应删除 rules.json');
+	} finally {
+		resetConfig();
+	}
+});
+
+test('自定义分组：重名被拒绝', () => {
+	try {
+		assert.throws(() => createCustomGroup({ name: '🤖 OpenAI' }), /已存在/);
+		const { config } = createCustomGroup({ name: '🎯 A' });
+		assert.ok(config.groups.some(g => g.name === '🎯 A'));
+		assert.throws(() => createCustomGroup({ name: '🎯 A' }), /已存在/);
+		assert.throws(() => createCustomGroup({ name: '   ' }), /不能为空/);
+	} finally {
+		resetConfig();
+	}
+});
+
+test('自定义分组：规则进入 Clash 输出，出口是新分组名', () => {
+	try {
+		const { id, config } = createCustomGroup({ name: '🎯 测试组' });
+		saveConfig({
+			fetch: config.fetch,
+			nodeFilters: config.nodeFilters,
+			excludeKeywords: config.excludeKeywords,
+			groups: config.groups.map(x =>
+				x.key === id ? { ...x, rules: [{ type: 'DOMAIN-SUFFIX', value: 'custom.test' }] } : x,
+			),
+		});
+
+		const groups = readConfig().groups.map(g => ({
+			ruleId: g.ruleId,
+			custom: g.custom,
+			builtin: g.builtin,
+			name: g.name,
+			type: g.type,
+			enabled: g.enabled,
+			defaultProxy: g.defaultProxy,
+			rules: g.rules,
+		}));
+		const plan = rulePlan(groups);
+		const rules = ruleManager.generateRules({
+			...plan.flags,
+			ruleOverrides: plan.overrides,
+			groupNames: plan.names,
+			extraGroups: plan.extraGroups,
+		});
+		assert.ok(rules.includes('DOMAIN-SUFFIX,custom.test,🎯 测试组'));
+
+		// 分组本身也要生成
+		const proxyGroups = generateProxyGroups([{ name: '🇭🇰 香港 01' }], { userGroups: groups });
+		const g = proxyGroups.find(x => x.name === '🎯 测试组');
+		assert.ok(g, '自定义分组应出现在 proxy-groups 里');
+		assert.equal(g.type, 'select');
+	} finally {
+		resetConfig();
 	}
 });
 // ===================== 订阅元信息（流量 / 到期） =====================
@@ -295,7 +573,7 @@ test('订阅元信息：标准 subscription-userinfo 原样解析', () => {
 });
 
 test('订阅元信息：expire 为毫秒时间戳时换算为秒（而不是丢掉）', () => {
-	// 部分机场发 13 位毫秒值；按「超过 2100 年算非法」直接丢弃会造成
+	// 部分订阅源发 13 位毫秒值；按「超过 2100 年算非法」直接丢弃会造成
 	// 「有流量、没有到期时间」这种最难排查的表现
 	const info = parseUserInfo('total=100; expire=1794066971000');
 	assert.ok(info);
@@ -387,7 +665,7 @@ test('规则优先级：DOMAIN 精确规则排在 DOMAIN-SUFFIX / KEYWORD 之前
 test('规则优先级：OpenAI 的 Azure 精确域名不被微软后缀抢走', () => {
 	const rules = ruleManager.generateRules();
 
-	// 这几条曾因 microsoft.json 先于 openai.json 而全部失效
+	// microsoft.json 的宽后缀不得抢先匹配 openai.json 的精确域名
 	const cases = [
 		['openaicom-api-bdcpf8c6d2e9atf6.z01.azurefd.net', '🤖 OpenAI'],
 		['openaicomproductionae4b.blob.core.windows.net', '🤖 OpenAI'],

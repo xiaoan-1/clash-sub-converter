@@ -19,7 +19,7 @@ function safeDecodeURIComponent(str) {
 /**
  * 去掉 IPv6 的方括号。
  *
- * WHATWG 的 URL.hostname 对 IPv6 字面量保留方括号（实测 `[2001:db8::1]`），
+ * WHATWG 的 URL.hostname 对 IPv6 字面量保留方括号（如 `[2001:db8::1]`），
  * 直接写进 Clash 的 `server` 字段会被内核当成非法主机名。
  */
 function normalizeHost(hostname) {

@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<title>Clash 订阅转换</title>
+		<!-- 相对路径：无论服务挂在根路径还是子路径（如 /clash/）都指向服务自身 -->
+		<link rel="stylesheet" href="./css/base.css" />
+		<link rel="stylesheet" href="./css/layout.css" />
+		<link rel="stylesheet" href="./css/components.css" />
+		<link rel="stylesheet" href="./css/pages.css" />
+		<link rel="stylesheet" href="./css/modal.css" />
+	</head>
+	<body>
+		<header class="topbar">
+			<div class="topbar-inner">
+				<div class="brand">
+					<span class="logo">⚡</span>
+					<div>
+						<h1>Clash 订阅转换</h1>
+						<div class="sub">只做转换，不托管订阅</div>
+					</div>
+				</div>
+				<nav class="nav" id="nav">
+					<button class="nav-btn active" data-page="intro">① 使用说明</button>
+					<button class="nav-btn" data-page="settings">② 过滤与拉取</button>
+					<button class="nav-btn" data-page="groups">
+						③ 分组与规则 <span class="nav-count" id="navGroupCount">0</span>
+					</button>
+				</nav>
+				<div class="savebar" id="saveState">加载中…</div>
+			</div>
+		</header>
+
+		<main class="page-wrap">
+			<!-- ==================== ① 使用说明 ==================== -->
+			<section class="page active" id="page-intro">
+				<div class="hero">
+					<div class="hero-main">
+						<h2>订阅转换服务</h2>
+						<p>
+							把订阅转换成带完整分组与分流规则的 Clash / Surge 配置。
+							订阅地址由你的客户端每次请求时带上，服务端不保存、不托管。
+						</p>
+						<div class="hero-list">
+							<span>☁️ OpenClash 在线订阅转换</span>
+							<span>🧩 18 组内置分流规则</span>
+							<span>🎛 分组与规则可自定义</span>
+						</div>
+					</div>
+					<div class="hero-side">
+						<h3>这个服务做什么</h3>
+						<ul>
+							<li>
+								<span class="dot"></span
+								><span
+									><b>拉取并转换</b>：按请求里的地址下载订阅，重组分组与规则</span
+								>
+							</li>
+							<li>
+								<span class="dot"></span
+								><span><b>转发订阅信息</b>：流量 / 到期 / 官网原样回给客户端</span>
+							</li>
+							<li>
+								<span class="dot no"></span
+								><span><b>不保存订阅</b>：不落库、不缓存正文</span>
+							</li>
+							<li>
+								<span class="dot no"></span
+								><span><b>不提供手动转换</b>：文件上传、粘贴配置一律没有</span>
+							</li>
+						</ul>
+					</div>
+				</div>
+
+				<div class="card">
+					<h2>接入 OpenClash（在线订阅转换）</h2>
+					<div class="desc">
+						OpenClash → 配置文件 → 订阅管理 → 编辑订阅，逐项填好下面四处。
+					</div>
+					<ol class="steps">
+						<li>
+							<b>勾选「在线订阅转换」</b>
+							<span class="hint"
+								>不勾就不会拼接参数，OpenClash
+								会把服务地址当普通订阅直接下载。</span
+							>
+						</li>
+						<li>
+							<b>订阅转换服务地址</b> —— 填下面这条，<b>只填到 /sub</b>
+							<span class="hint">
+								不要自己加 <code>?target=clash&amp;url=...</code>，OpenClash
+								会自动追加。 也不要把地址末尾写成
+								<code>/sub/</code>，两种写法服务端都接受，但保持一种更容易排查。
+							</span>
+						</li>
+						<li>
+							<b>订阅地址</b> —— 填你的原始订阅链接
+							<span class="hint"
+								>OpenClash 会把它作为 <code>url</code> 参数传过来。</span
+							>
+						</li>
+						<li>
+							<b>订阅转换模板</b> —— <b>必须选一个具体模板</b>（选哪个都行）
+							<span class="hint">
+								本服务自带分组与规则，会忽略模板内容；但这个字段不能空着， 否则
+								OpenClash 根本不会请求转换服务。
+							</span>
+						</li>
+					</ol>
+
+					<div class="endpoint">
+						<code id="subEndpoint">/sub</code>
+						<button class="btn btn-primary btn-sm" onclick="copyEndpoint()">
+							📋 复制地址
+						</button>
+					</div>
+
+					<div class="hint warn">
+						⚠️ 模板字段选「自定义模板」却把地址留空 = 完全不会转换。OpenClash 的逻辑是
+						「模板为空 →
+						直接下载原始订阅」，请求不会到达本服务，你看到的仍是原配置。
+					</div>
+					<div class="hint danger">
+						⚠️ OpenClash 默认填的是 <code>api.asailor.org</code> —— 那是第三方公共服务，
+						订阅地址会连同 token 一起发出去。请务必改成上面这条你自己的地址。
+					</div>
+				</div>
+
+				<div class="card">
+					<h2>接口参数</h2>
+					<div class="desc">
+						兼容 subconverter 的 <code>GET /sub</code>。只认下面这些参数，其余一律忽略。
+					</div>
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>参数</th>
+									<th>必填</th>
+									<th>说明</th>
+								</tr>
+							</thead>
+							<tbody>
+								<tr>
+									<td><code>url</code></td>
+									<td><span class="tag red">必需</span></td>
+									<td>
+										订阅地址，多份用 <code>|</code> 分隔；可被 URL 编码。
+										缺少时返回 <code>400</code>（本服务不保存订阅地址）。
+									</td>
+								</tr>
+								<tr>
+									<td><code>target</code></td>
+									<td><span class="tag gray">可选</span></td>
+									<td>
+										<code>clash</code>（默认）/ <code>clashr</code> → Clash
+										YAML； <code>surge</code> 开头 → Surge
+										文本（不支持的协议会被跳过）。
+									</td>
+								</tr>
+								<tr>
+									<td><code>include</code></td>
+									<td><span class="tag gray">可选</span></td>
+									<td>
+										只启用匹配到的规则分组（正则 /
+										逗号分隔）。为空时按本页配置。
+									</td>
+								</tr>
+								<tr>
+									<td><code>exclude</code></td>
+									<td><span class="tag gray">可选</span></td>
+									<td>禁用匹配到的规则分组（正则 / 逗号分隔）。</td>
+								</tr>
+								<tr>
+									<td><code>ua</code></td>
+									<td><span class="tag gray">可选</span></td>
+									<td>
+										代拉订阅时使用的 User-Agent；不传则按「②
+										过滤与拉取」里的设置。
+									</td>
+								</tr>
+								<tr>
+									<td><code>config</code></td>
+									<td><span class="tag gray">忽略</span></td>
+									<td>
+										OpenClash
+										传的模板地址。本服务不套用外部模板，但该字段必须非空才会触发转换。
+									</td>
+								</tr>
+								<tr>
+									<td>
+										<code>insert</code> / <code>interval</code> /
+										<code>filename</code> / <code>strict</code> /
+										<code>sort</code> / <code>emoji</code> / <code>udp</code> /
+										<code>scv</code> / <code>upload_path</code>
+									</td>
+									<td><span class="tag gray">忽略</span></td>
+									<td>subconverter 的本地生成参数，与转换结果无关。</td>
+								</tr>
+							</tbody>
+						</table>
+					</div>
+
+					<h3>示例</h3>
+					<div class="endpoint">
+						<code id="exampleUrl"
+							>/sub?target=clash&amp;url=https%3A%2F%2Fexample.com%2Fapi%2Fv1%2Fclient%2Fsubscribe%3Ftoken%3Dxxx</code
+						>
+					</div>
+				</div>
+
+				<div class="card">
+					<h2>常见问题</h2>
+					<div class="desc">
+						排查顺序：先看客户端报错，再看服务端日志（<code>logs/app.log</code>）。
+					</div>
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>现象</th>
+									<th>常见原因</th>
+								</tr>
+							</thead>
+							<tbody>
+								<tr>
+									<td>分组还是订阅源自己的名字</td>
+									<td>模板字段为空，OpenClash 未发起转换（见上方黄色提示）。</td>
+								</tr>
+								<tr>
+									<td><code>HTTP 400</code></td>
+									<td>
+										请求没带 <code>url</code>：通常是「在线订阅转换」没勾上。
+									</td>
+								</tr>
+								<tr>
+									<td><code>HTTP 404</code></td>
+									<td>
+										服务地址路径不对：漏了
+										<code>/clash</code> 前缀，或多拼了一层 <code>/sub</code>。
+									</td>
+								</tr>
+								<tr>
+									<td>订阅拉取失败（403 / 451）</td>
+									<td>
+										订阅源按 UA 校验客户端。到「② 过滤与拉取 → 拉取
+										UA」改成你实际客户端的 UA，或选「透传调用方」。
+									</td>
+								</tr>
+								<tr>
+									<td>节点全部消失</td>
+									<td>
+										「过滤与拉取」里的排除关键词或国内/国际过滤把所有节点过滤掉了。
+									</td>
+								</tr>
+								<tr>
+									<td>某个网站走错出口</td>
+									<td>
+										到「③
+										分组与规则」编辑对应分组的域名列表，或调整该分组的默认出口。
+									</td>
+								</tr>
+							</tbody>
+						</table>
+					</div>
+				</div>
+			</section>
+
+			<!-- ==================== ② 过滤与拉取 ==================== -->
+			<section class="page" id="page-settings">
+				<div class="card">
+					<h2>节点过滤</h2>
+					<div class="desc">在生成分组前先过滤掉不需要的节点。</div>
+					<div class="segmented" id="filterSeg">
+						<button class="seg-btn active" data-val="all" onclick="setFilter('all')">
+							全部节点
+						</button>
+						<button
+							class="seg-btn"
+							data-val="hideDomestic"
+							onclick="setFilter('hideDomestic')"
+						>
+							隐藏国内
+						</button>
+						<button
+							class="seg-btn"
+							data-val="hideInternational"
+							onclick="setFilter('hideInternational')"
+						>
+							隐藏国际
+						</button>
+					</div>
+					<div class="hint" style="margin-top: 10px">
+						两个开关互斥；都关掉等于不过滤。国内/国际按节点名称里的地区关键词判定。
+					</div>
+				</div>
+
+				<div class="card">
+					<h2>排除关键词</h2>
+					<div class="desc">节点名包含任一关键词就会被丢弃，大小写不敏感。</div>
+					<div class="row">
+						<input
+							type="text"
+							id="keywordInput"
+							class="grow"
+							placeholder="输入关键词后回车"
+							onkeydown="onKeywordKey(event)"
+						/>
+						<button class="btn btn-primary" onclick="addKeyword()">添加</button>
+					</div>
+					<div class="chips" id="keywordChips"></div>
+					<h3>常用预设</h3>
+					<div class="presets" id="keywordPresets"></div>
+				</div>
+
+				<div class="card">
+					<h2>拉取 UA</h2>
+					<div class="desc">
+						代拉订阅时发出的 User-Agent。部分订阅源会按 UA
+						校验，不一致可能被判定为订阅泄露。
+					</div>
+					<div class="field-grid">
+						<div>
+							<label class="field" for="uaSelect">模式</label>
+							<select id="uaSelect" onchange="onUaChange()"></select>
+						</div>
+						<div id="uaCustomWrap" hidden>
+							<label class="field" for="uaCustom">自定义 UA</label>
+							<input
+								type="text"
+								id="uaCustom"
+								placeholder="例如 clash-verge/v2.4.7"
+								oninput="onUaCustomInput()"
+							/>
+						</div>
+					</div>
+					<div class="hint" style="margin-top: 10px">
+						推荐「透传调用方」：OpenClash 请求时会带上自身的
+						UA，服务端直接转发；若调用方是浏览器则回退到 Clash Verge。
+					</div>
+				</div>
+			</section>
+
+			<!-- ==================== ③ 分组与规则 ==================== -->
+			<section class="page" id="page-groups">
+				<div class="card">
+					<h2>分组与规则</h2>
+					<div class="desc">
+						分组清单由出厂目录（内置分组 + <code>resources/rules/</code> 里的规则文件）自动算出：
+						新增规则文件重启后自动出现，删除的分组记在配置里，可随时恢复。
+					</div>
+
+					<div class="toolbar">
+						<div class="search">
+							<input
+								type="search"
+								id="groupSearch"
+								placeholder="搜索分组名 / 标识"
+								oninput="onGroupSearch()"
+							/>
+						</div>
+						<select id="groupFilter" onchange="onGroupFilter()">
+							<option value="all">全部分组</option>
+							<option value="enabled">仅已启用</option>
+							<option value="disabled">仅已禁用</option>
+							<option value="customized">仅已自定义规则</option>
+						</select>
+						<span class="spacer"></span>
+						<div class="toolbar-actions">
+							<button class="btn btn-primary" onclick="newGroup()">＋ 新建分组</button>
+							<button class="btn btn-danger" onclick="resetAll()">
+								↺ 恢复默认配置
+							</button>
+						</div>
+					</div>
+
+					<div class="removed-bar" id="removedBar" hidden>
+						<span class="removed-label">已删除的分组</span>
+						<span class="removed-chips" id="removedChips"></span>
+						<button
+							class="btn btn-outline btn-sm"
+							type="button"
+							onclick="restoreAllGroups()"
+						>
+							全部恢复
+						</button>
+					</div>
+
+					<div class="table-wrap">
+						<table class="groups-table">
+							<thead>
+								<tr>
+									<th style="width: 52px">启用</th>
+									<th>分组</th>
+									<th style="width: 76px">类型</th>
+									<th style="width: 118px">默认出口</th>
+									<th style="width: 64px">规则数</th>
+									<th style="width: 128px; text-align: right">操作</th>
+								</tr>
+							</thead>
+							<tbody id="groupRows"></tbody>
+						</table>
+					</div>
+					<div id="groupEmpty" class="empty" hidden>没有匹配的分组</div>
+
+					<div class="pager">
+						<div class="info" id="pagerInfo"></div>
+						<div class="pages">
+							<select id="pageSize" onchange="onPageSize()" style="width: auto">
+								<option value="10">每页 10 条</option>
+								<option value="20">每页 20 条</option>
+								<option value="50">每页 50 条</option>
+							</select>
+							<button class="page-btn" id="prevPage" onclick="gotoPage(-1)">
+								上一页
+							</button>
+							<span id="pageNums" class="pages"></span>
+							<button class="page-btn" id="nextPage" onclick="gotoPage(1)">
+								下一页
+							</button>
+						</div>
+					</div>
+				</div>
+			</section>
+		</main>
+
+		<!-- ==================== 分组编辑弹窗 ==================== -->
+		<div class="modal-mask" id="modalMask" hidden>
+			<div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+				<div class="modal-head">
+					<h2 id="modalTitle">编辑分组</h2>
+					<button class="icon-btn" onclick="closeModal()" title="关闭">✕</button>
+				</div>
+				<div class="modal-body" id="modalBody"></div>
+				<div class="modal-foot">
+					<button
+						class="btn btn-danger btn-sm"
+						id="modalReset"
+						onclick="restoreGroupDefault()"
+					>
+						↺ 恢复该分组默认
+					</button>
+					<div class="right">
+						<button class="btn btn-outline" onclick="closeModal()">取消</button>
+						<button class="btn btn-primary" onclick="saveModal()">保存</button>
+					</div>
+				</div>
+			</div>
+		</div>
+
+		<div class="toast-wrap" id="toasts"></div>
+		<datalist id="proxyChoices"></datalist>
+
+		<!-- 无打包器：顺序即依赖。core 必须最先，app 必须最后 -->
+		<script src="./js/core.js"></script>
+		<script src="./js/store.js"></script>
+		<script src="./js/nav.js"></script>
+		<script src="./js/settings.js"></script>
+		<script src="./js/groups.js"></script>
+		<script src="./js/editor.js"></script>
+		<script src="./js/app.js"></script>
+	</body>
+</html>

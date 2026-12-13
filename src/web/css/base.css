@@ -1,0 +1,60 @@
+/* ===================== 基础：变量与重置 ===================== */
+/* ===== 设计变量 ===== */
+:root {
+	--bg: #f4f6fb;
+	--card: #ffffff;
+	--border: #e4e8f0;
+	--border-strong: #d3d9e5;
+	--text: #1f2430;
+	--muted: #6b7280;
+	--faint: #98a2b3;
+	--primary: #4a7dff;
+	--primary-dark: #3665e0;
+	--primary-soft: #eef3ff;
+	--green: #1aa06d;
+	--green-soft: #e8f8f1;
+	--red: #e5484d;
+	--red-soft: #fdecec;
+	--amber: #b7791f;
+	--amber-soft: #fdf5e6;
+	--radius: 12px;
+	--shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 8px 24px rgba(16, 24, 40, 0.06);
+}
+
+* {
+	margin: 0;
+	padding: 0;
+	box-sizing: border-box;
+}
+
+/**
+ * hidden 属性必须压过组件自己的 display。
+ *
+ * UA 样式表里 [hidden] 等价于 display:none，但**作者样式**优先级更高
+ * （.btn 是 inline-flex、.removed-bar 是 flex），于是 el.hidden = true
+ * 对这些元素完全失效 —— 表现为「不该出现的按钮出现了」。
+ * 加 !important 是这里唯一可靠的做法（没有更小的作用域能同时覆盖所有组件）。
+ */
+[hidden] {
+	display: none !important;
+}
+
+html,
+body {
+	height: 100%;
+}
+body {
+	font-family:
+		-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+	background: var(--bg);
+	color: var(--text);
+	font-size: 14px;
+	line-height: 1.6;
+	-webkit-font-smoothing: antialiased;
+}
+code,
+kbd,
+pre {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+

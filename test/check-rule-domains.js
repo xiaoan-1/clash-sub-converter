@@ -1,7 +1,7 @@
 /**
  * 巡检分流规则里的域名是否还活着
  *
- * 用来回答一个问题：`config/rules/*.json` 里哪些域名已经不存在了，可以删掉。
+ * 用来回答一个问题：`resources/rules/*.json` 里哪些域名已经不存在了，可以删掉。
  *
  * 为什么必须走 DoH
  * ----------------
@@ -22,11 +22,8 @@
  *   trafficmanager.net、windowsupdate.com、onmicrosoft.com、msauth.net、
  *   gfx.ms、sfx.ms、mstea.ms、msecnd.net、msocdn.com、edgesuite.net、
  *   aspnetcdn.com、livefilestore.com …
- * 实测 microsoft.json 的 634 个 DOMAIN-SUFFIX 里，163 个属于这一类。
- *
- * ⚠️ 对 apex 做 HTTP 探测同样没用。这类 apex 压根不建站，175 个 NO-A 域名里
- * 0 个能返回 HTTP 响应（对照组 7/7 正常，探测本身是好的）→ 区分不出
- * 「命名空间」和「真死」。判活只能靠 DNS，判「规则有没有用」得靠域名语义。
+ * ⚠️ 对 apex 做 HTTP 探测没用：这类 apex 本就不建站，无法据此区分
+ * 「命名空间」与「真死」。判活只能靠 DNS，判「规则有没有用」得靠域名语义。
  *
  * 用法
  * ----
@@ -40,7 +37,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const RULES_DIR = path.join(__dirname, '..', 'config', 'rules');
+const RULES_DIR = path.join(__dirname, '..', 'resources', 'rules');
 
 /** 两个独立的 DoH 解析源，结论必须一致才敢下判断 */
 const DOH_ENDPOINTS = [

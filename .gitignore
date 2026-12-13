@@ -1,12 +1,12 @@
 logs/
 node_modules/
-guests/
 
-# samples/ 里只提交测试用的模拟订阅（mock-sub.yaml）。
-# 真实订阅含机场地址与 token，绝不入库。
-samples/*
-!samples/mock-sub.yaml
-!samples/README.md
+# 运行时配置：配置页保存写这里（含订阅地址 token），入库的只有 resources/default.json
+/config/
+
+# 本地真实订阅（可选）：存在时内核校验会额外跑一轮。
+# 含订阅地址与 token，绝不入库。
+samples/
 
 # 本地验证用的 mihomo 内核与临时配置
 tools/

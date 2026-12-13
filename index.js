@@ -1,33 +1,35 @@
 const express = require('express');
 const path = require('path');
-const guests = require('./src/user/guests');
 const logger = require('./src/logger');
-const apiRouter = require('./server/api');
-const subRouter = require('./server/sub');
+const apiRouter = require('./src/server/api');
+const subRouter = require('./src/server/sub');
+const { CONFIG_PATH } = require('./src/config/model');
 
 const os = require('os');
 
+/** 前端静态资源目录（与 api.js / sub.js 同在 src/server 下） */
+const WEB_DIR = path.join(__dirname, 'src', 'web');
+
 const app = express();
 const PORT = process.env.PORT || 25500;
-// 监听地址：默认 0.0.0.0（所有网卡，局域网/容器都能访问，与改动前一致）。
+// 监听地址：默认 0.0.0.0（所有网卡，局域网/容器都能访问）。
 // 只想本机访问、不暴露到局域网时设 HOST=127.0.0.1。
 const HOST = process.env.HOST || '0.0.0.0';
 
 /**
- * 部署子路径（默认空 = 直接挂在根路径，行为与以前完全一致）。
+ * 部署子路径（默认空 = 直接挂在根路径）。
  *
  * 设 BASE_PATH=/clash 后，服务自身全部路由挪到 /clash 之下：
- *   /clash/             使用说明页（/clash 会 301 过来）
- *   /clash/cfg          配置界面
+ *   /clash/             配置页（/clash 会 301 过来）
  *   /clash/api/...      配置接口
  *   /clash/sub          订阅转换
  *
- * 页面里的资源引用全部是相对路径（./config.css、./api/config …），无论挂在根路径还是
+ * 页面里的资源引用全部是相对路径（./css/base.css、./api/config …），无论挂在根路径还是
  * 子路径都指向服务自身，nginx 只需一条 location：
  *   根路径：location /       { proxy_pass http://127.0.0.1:25500; }
  *   子路径：location /clash  { proxy_pass http://127.0.0.1:25500/clash; }
  * ⚠️ 子路径部署时 /clash（不带尾斜杠）必须 301 到 /clash/：否则相对路径的基准目录会
- *    算成 /，./config.css 会被解析到 /config.css 去。
+ *    算成 /，./css/base.css 会被解析到 /css/base.css 去。
  */
 function normalizeBasePath(raw) {
 	const v = String(raw || '')
@@ -38,9 +40,27 @@ function normalizeBasePath(raw) {
 }
 const BASE_PATH = normalizeBasePath(process.env.BASE_PATH);
 
-// 反向代理后面必须设置 TRUST_PROXY，否则 req.ip 恒为 127.0.0.1，
-// 所有访客会被判定成同一个人（详见 src/user/guests.js）
-const TRUST_PROXY = guests.parseTrustProxy(process.env.TRUST_PROXY);
+/**
+ * 反向代理支持（TRUST_PROXY）。
+ *
+ *   留空 / 0 / false  关闭（默认，只取 TCP 连接来源地址）
+ *   1 / true          信任最近一跳（都按数字 1 处理）
+ *   loopback          只信任回环地址发来的代理头
+ *   CIDR / 数字       信任指定网段 / 前 N 跳
+ *
+ * 开启后 req.protocol / req.hostname 才是原始请求的值 —— 配置页地址、
+ * 写接口的来源校验都依赖它。
+ * ⚠️ 不要写布尔 true：那是 Express 的「信任所有跳」，req.ip 会取
+ *    X-Forwarded-For 的最左值，而那一项由客户端自己填，等于可以伪造来源。
+ */
+function parseTrustProxy(raw) {
+	const v = String(raw || '').trim();
+	if (!v || v === '0' || v.toLowerCase() === 'false') return false;
+	if (v === '1' || v.toLowerCase() === 'true') return 1;
+	if (/^\d+$/.test(v)) return Number(v);
+	return v;
+}
+const TRUST_PROXY = parseTrustProxy(process.env.TRUST_PROXY);
 app.set('trust proxy', TRUST_PROXY);
 
 const bootLog = logger.create('app');
@@ -67,30 +87,30 @@ function listLocalAddresses() {
 }
 
 // 中间件
-// 订阅正文动辄几百 KB（YAML 格式常达 200KB~1MB），/api/convert-file 与
-// /api/convert 的 rawContent 都要收全文。默认 100kb 会让大订阅直接 413，
-// 且前端只看到「request entity too large」不知所以然，因此放宽到 10MB。
+// 配置页保存时会把全部分组与自定义规则一起 POST 回来（几十到上百 KB），
+// 默认 100kb 会直接 413，且前端只看到「request entity too large」不知所以然，
+// 因此放宽到 10MB。
 const BODY_LIMIT = process.env.BODY_LIMIT || '10mb';
 app.use(express.json({ limit: BODY_LIMIT }));
 
 // 所有路由都注册在这个 router 上，最后整体挂到 BASE_PATH。
-// 这样内部路径（/cfg、/api/...、/sub）无论部署在哪一级都不用改。
+// 这样内部路径（/、/api/...、/sub）无论部署在哪一级都不用改。
 const router = express.Router();
 
 /**
  * 基础安全响应头。
  *
- * 不引入 helmet 之类的依赖（本项目零运行时依赖），只加真正有意义的几条：
+ * 只加真正有意义的几条，不引入 helmet：
  *   - X-Content-Type-Options: nosniff
  *     阻止浏览器把响应「嗅探」成别的类型。订阅正文是用户可控内容，
  *     缺了这条时某些浏览器可能把 text/yaml 当 HTML 执行。
- *   - X-Frame-Options: DENY + CSP frame-ancestors 'none'
+ *   - X-Frame-Options: DENY
  *     阻止配置页被第三方站点用 iframe 嵌套（点击劫持 —— 诱导用户在
  *     看不见的 iframe 里改配置）。
  *   - Referrer-Policy: no-referrer
  *     订阅地址常把 token 放在路径/查询串里，避免它随 Referer 泄漏给第三方。
  *
- * 不加 CSP script-src：页面用了内联 onclick，加严格 CSP 会直接白屏，
+ * 不加 CSP：页面用了内联 onclick，严格的 script-src 会直接白屏，
  * 而这里没有外部脚本注入面，收益不抵风险。
  */
 router.use((req, res, next) => {
@@ -100,7 +120,7 @@ router.use((req, res, next) => {
 	next();
 });
 
-router.use(express.static(path.join(__dirname, 'web')));
+router.use(express.static(WEB_DIR));
 
 /**
  * CORS：只给只读的 /sub 开，且不带凭据。
@@ -206,22 +226,16 @@ function limitConverts(req, res, next) {
 	next();
 }
 
-// 只限制真正做解析 / 拉取的两个入口，配置页等静态请求不受影响
+// 只限制真正做拉取 / 解析的入口，配置页等静态请求不受影响
 router.use('/sub', limitConverts);
-router.use('/api/convert', limitConverts);
 
-// 配置页面（子路径部署时为 域名/clash/cfg）
-router.get('/cfg', (req, res) => {
-	res.sendFile(path.join(__dirname, 'web', 'config.html'));
+// 配置页：根路径（子路径部署时为 域名/clash/）
+router.get('/', (req, res) => {
+	res.sendFile(path.join(WEB_DIR, 'config.html'));
 });
 
 // 配置 API
 router.use('/api', apiRouter);
-
-// 首页
-router.get('/', (req, res) => {
-	res.sendFile(path.join(__dirname, 'web', 'index.html'));
-});
 
 // 订阅转换端点（OpenClash 兼容）
 router.use('/sub', subRouter);
@@ -295,15 +309,11 @@ function onListening() {
 	// 部署子路径时把前缀一并打出来，免得照着终端里的地址去填 OpenClash 却是 404
 	const p = BASE_PATH;
 	const addrs = listLocalAddresses();
-	// 本机地址永远可用，作为主示例 —— 之前取「第一张网卡」，
-	// 而这台机器的第一张是 172.30 的虚拟网卡，示例地址于是变成了一个
-	// 其他设备连不上的地址（看起来还像是公网 IP）。
+	// 本机回环地址永远可用，作为主示例；其余网卡地址在下方逐条列出。
 	const localBase = `http://127.0.0.1:${PORT}${p}`;
-	const guestCount = guests.listGuestIds().length;
 
 	console.log(`\n🚀 Clash 订阅转换器已启动（端口 ${PORT}）\n`);
-	console.log(`   使用说明页  ${localBase}/`);
-	console.log(`   配置界面    ${localBase}/cfg`);
+	console.log(`   配置界面    ${localBase}/`);
 	console.log(`   订阅转换    ${localBase}/sub?target=clash&url=<订阅链接>`);
 
 	// 监听范围：想给手机 / 其他设备填地址时看这一段
@@ -322,14 +332,9 @@ function onListening() {
 		}
 	}
 
-	// 所有访问者（含本机）都各写自己的访客配置；基准靠改 config/default.json
-	console.log(`   访客 ${guestCount} 个文件 · 反向代理 ${TRUST_PROXY ? '已启用' : '未启用'}`);
-	if (!TRUST_PROXY) {
-		console.log(
-			`   ⚠ 未设 TRUST_PROXY：在 Nginx / Caddy 后面时 req.ip 恒为 127.0.0.1，所有访客会被当成同一个人`,
-		);
-	}
-	console.log(`   基准配置    config/default.json（由部署人员直接编辑）`);
+	// 单份配置：配置页保存会直接写回这个文件
+	console.log(`   配置文件    ${CONFIG_PATH}`);
+	console.log(`   反向代理    ${TRUST_PROXY ? '已启用' : '未启用'}`);
 	console.log('');
 
 	bootLog.info('服务已启动', {
@@ -346,8 +351,7 @@ function onListening() {
 		'file-level': logger.level.fileName,
 		'console-level': logger.level.consoleName,
 		'trust-proxy': TRUST_PROXY,
-		'guest-dir': guests.GUEST_DIR,
-		guests: guestCount,
+		'config-file': CONFIG_PATH,
 	});
 	bootLog.info('排查提示：完整流程日志在 logs/app.log，仅问题在 logs/error.log');
 }
