@@ -18,7 +18,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 
 const { validateSubscriptionUrl } = require('../src/utils/url-guard');
-const { ruleTargetOf } = require('../src/rule-manager');
+const { ruleTargetOf, ruleManager } = require('../src/rule-manager');
 const { generateProxyGroups, isDomestic, getRegion } = require('../src/proxy-groups');
 const { parseNodeUrl } = require('../src/parser/utils');
 const { MAX_URLS } = require('../src/fetcher');
@@ -331,4 +331,115 @@ test('Content-Disposition：纯中文文件名用 UTF-8 兜底，ASCII 不回退
 
 	const ascii = buildContentDisposition('airport.yaml');
 	assert.equal(ascii, 'attachment; filename="airport.yaml"');
+});
+
+// ===================== 规则优先级 =====================
+
+/** 模拟 mihomo 的 first-match，返回命中的规则 */
+function firstMatch(rules, host) {
+	for (const line of rules) {
+		const parts = String(line)
+			.split(',')
+			.map(s => s.trim());
+		const type = parts[0].toUpperCase();
+		const value = parts[1] || '';
+		const target = parts[2] || '';
+		if (type === 'DOMAIN' && host === value) return { type, value, target };
+		if (type === 'DOMAIN-SUFFIX' && (host === value || host.endsWith('.' + value))) {
+			return { type, value, target };
+		}
+		if (type === 'DOMAIN-KEYWORD' && host.includes(value)) return { type, value, target };
+	}
+	return null;
+}
+
+test('规则优先级：DOMAIN 精确规则排在 DOMAIN-SUFFIX / KEYWORD 之前', () => {
+	const rules = ruleManager.generateRules();
+
+	// common（LAN / 私有网段）整体排在最前，不参与分区
+	const commonRules = ruleManager.getById('common').rules;
+	assert.deepEqual(
+		rules.slice(0, commonRules.length),
+		commonRules.map(r => (r.split(',').length >= 3 ? r : `${r},DIRECT`)),
+		'common 的规则应原样排在最前',
+	);
+
+	// 去掉结尾的 GEOIP / MATCH，只看各服务组的规则
+	const rest = rules.slice(commonRules.length, rules.length - 2);
+	const firstSuffix = rest.findIndex(r => r.startsWith('DOMAIN-SUFFIX,'));
+	const firstKeyword = rest.findIndex(r => r.startsWith('DOMAIN-KEYWORD,'));
+	const lastExact = rest
+		.map((r, i) => (r.startsWith('DOMAIN,') ? i : -1))
+		.filter(i => i >= 0)
+		.pop();
+
+	assert.ok(lastExact >= 0, '应有非 common 的精确规则');
+	assert.ok(
+		firstSuffix < 0 || lastExact < firstSuffix,
+		`精确规则最后位置 ${lastExact} 应早于第一条 suffix ${firstSuffix}`,
+	);
+	assert.ok(
+		firstKeyword < 0 || lastExact < firstKeyword,
+		`精确规则最后位置 ${lastExact} 应早于第一条 keyword ${firstKeyword}`,
+	);
+});
+
+test('规则优先级：OpenAI 的 Azure 精确域名不被微软后缀抢走', () => {
+	const rules = ruleManager.generateRules();
+
+	// 这几条曾因 microsoft.json 先于 openai.json 而全部失效
+	const cases = [
+		['openaicom-api-bdcpf8c6d2e9atf6.z01.azurefd.net', '🤖 OpenAI'],
+		['openaicomproductionae4b.blob.core.windows.net', '🤖 OpenAI'],
+		['production-openaicom-storage.azureedge.net', '🤖 OpenAI'],
+		['openaiapi-site.azureedge.net', '🤖 OpenAI'],
+		['netflix.com.edgesuite.net', '🎬 Netflix'],
+	];
+	for (const [host, expect] of cases) {
+		const hit = firstMatch(rules, host);
+		assert.ok(hit, `${host} 应命中某条规则`);
+		assert.equal(hit.target, expect, `${host} 应走 ${expect}，实际 ${hit.target}`);
+	}
+
+	// 泛域名不能被误伤：普通 Azure 域名仍归微软
+	assert.equal(firstMatch(rules, 'some.blob.core.windows.net').target, 'Ⓜ️ 微软服务');
+	assert.equal(firstMatch(rules, 'api.openai.com').target, '🤖 OpenAI');
+});
+
+test('规则优先级：Steam 账号体系与下载走不同的组', () => {
+	const rules = ruleManager.generateRules();
+
+	// 登录 / API 必须在同一组，否则扫码这类跨域登录会被服务端判定为异常
+	assert.equal(firstMatch(rules, 'api.steampowered.com').target, '🎮 Steam 商店/社区');
+	assert.equal(firstMatch(rules, 'store.steampowered.com').target, '🎮 Steam 商店/社区');
+	assert.equal(firstMatch(rules, 'steamcommunity.com').target, '🎮 Steam 商店/社区');
+
+	// 下载流量仍走 DIRECT 组
+	assert.equal(firstMatch(rules, 'steamcontent.com').target, '🎮 Steam 下载/联机');
+	assert.equal(firstMatch(rules, 'steampipe.akamaized.net').target, '🎮 Steam 下载/联机');
+});
+
+test('规则优先级：不存在被更宽后缀遮蔽的 DOMAIN-SUFFIX', () => {
+	const groups = ruleManager.getAll();
+	const suffix = [];
+	for (const g of groups) {
+		for (const r of g.rules) {
+			const m = /^DOMAIN-SUFFIX,([^,]+)/.exec(r);
+			if (m) suffix.push({ host: m[1], group: g.target || g.name });
+		}
+	}
+
+	const shadowed = [];
+	for (let i = 0; i < suffix.length; i++) {
+		for (let j = i + 1; j < suffix.length; j++) {
+			const a = suffix[i];
+			const b = suffix[j];
+			if (a.group === b.group) continue;
+			// b 落在 a 的后缀下 → b 永远匹配不到
+			if (b.host === a.host || b.host.endsWith('.' + a.host)) {
+				shadowed.push(`${b.host}(${b.group}) 被 ${a.host}(${a.group}) 抢先`);
+			}
+		}
+	}
+	assert.deepEqual(shadowed, []);
 });

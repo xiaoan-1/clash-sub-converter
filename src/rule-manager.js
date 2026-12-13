@@ -55,6 +55,11 @@ function ruleTargetOf(rule) {
 	return end >= 2 ? parts[end] : '';
 }
 
+/** 取规则类型（第一段），如 DOMAIN / DOMAIN-SUFFIX / IP-CIDR */
+function ruleTypeOf(rule) {
+	return String(rule).split(',')[0].trim().toUpperCase();
+}
+
 class RuleManager {
 	constructor() {
 		this.rules = new Map(); // id -> ruleConfig
@@ -160,23 +165,39 @@ class RuleManager {
 			for (const rule of patterns) {
 				// 仅当「已带 target」时才不补出口；判定见 ruleTargetOf 的说明。
 				const explicit = ruleTargetOf(rule);
-				rules.push(knownTargets.has(explicit) ? rule : `${rule},${target}`);
+				const text = knownTargets.has(explicit) ? rule : `${rule},${target}`;
+				// 记下来源与类型，供下面分区排序
+				rules.push({ text, id, type: ruleTypeOf(text) });
 			}
 		}
 
+		// 精确规则前置。
+		//
+		// 各文件按文件名顺序拼接，而 Clash 是 first-match：
+		// openai.json 的 `DOMAIN,xxx.azurefd.net` 会被 microsoft.json 的
+		// `DOMAIN-SUFFIX,azurefd.net` 抢先匹配（microsoft < openai），精确规则
+		// 等于没写。common.json 保持最前（LAN / 私有网段必须优先直连），
+		// 其余把 DOMAIN 提到 DOMAIN-SUFFIX / DOMAIN-KEYWORD / IP-CIDR 之前。
+		const priority = r => (r.id === ALWAYS_ON_RULE_ID ? 0 : r.type === 'DOMAIN' ? 1 : 2);
+		const ordered = [...rules].sort((a, b) => priority(a) - priority(b));
+		const hoisted = ordered.filter(r => r.type === 'DOMAIN' && r.id !== ALWAYS_ON_RULE_ID);
+
+		const out = ordered.map(r => r.text);
+
 		// GEOIP 国内直连 + 自定义规则 + 兜底
-		rules.push(`GEOIP,CN,DIRECT`);
-		rules.push(...customRules, 'MATCH,🐟 漏网之鱼');
+		out.push(`GEOIP,CN,DIRECT`);
+		out.push(...customRules, 'MATCH,🐟 漏网之鱼');
 
 		log.debug('规则生成', {
 			hasFlags,
 			groups: enabledIds.length,
 			disabled: disabledIds.length ? disabledIds : undefined,
 			custom: customRules.length,
-			rules: rules.length,
+			'hoisted-domain': hoisted.length || undefined,
+			rules: out.length,
 		});
 
-		return rules;
+		return out;
 	}
 }
 

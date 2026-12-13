@@ -21,7 +21,7 @@
     "DOMAIN-SUFFIX,events.statsigapi.net",
     "DOMAIN-SUFFIX,host.livekit.cloud",
     "DOMAIN-SUFFIX,observeit.net",
-    "DOMAIN-SUFFIX,openaiapi-site.azureedge.net",
+    "DOMAIN,openaiapi-site.azureedge.net",
     "DOMAIN-SUFFIX,openaicom.imgix.net",
     "DOMAIN-SUFFIX,turn.livekit.cloud",
     "IP-CIDR,24.199.123.28/32",
