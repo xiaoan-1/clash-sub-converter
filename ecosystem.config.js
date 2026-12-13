@@ -1,3 +1,11 @@
+const fs = require('fs');
+const path = require('path');
+
+// PM2 在应用启动前就会打开 out_file / error_file，目录不存在会直接 ENOENT 退出。
+// 该目录被 gitignore，全新克隆的仓库里没有，因此在读取配置时创建。
+const LOG_DIR = path.join(__dirname, 'logs');
+fs.mkdirSync(LOG_DIR, { recursive: true });
+
 module.exports = {
 	apps: [
 		{
@@ -36,10 +44,10 @@ module.exports = {
 				// 同时进行的转换请求数，超出返回 503 + Retry-After
 				MAX_CONCURRENT_CONVERTS: '4',
 			},
-				// 注意：应用自带的日志写入 ./logs/app.log 与 ./logs/error.log（见 src/logger/）。
-			// PM2 自己的输出文件必须换成别的名字，否则两个写入方会交错破坏日志行。
-			out_file: './logs/pm2-out.log',
-			error_file: './logs/pm2-error.log',
+			// 应用自带的日志写入 logs/app.log 与 logs/error.log（见 src/logger/）。
+			// PM2 自己的输出文件用别的名字，避免两个写入方交错破坏日志行。
+			out_file: path.join(LOG_DIR, 'pm2-out.log'),
+			error_file: path.join(LOG_DIR, 'pm2-error.log'),
 			log_date_format: 'YYYY-MM-DD HH:mm:ss',
 			merge_logs: true,
 			autorestart: true,
