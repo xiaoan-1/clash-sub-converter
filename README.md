@@ -57,9 +57,30 @@ pnpm run status   # 状态
 > 若订阅转换正常、但导入 OpenClash 后**节点全部无法使用**，多半是客户端 DNS 问题
 > （而非本项目）。先检查 OpenClash 的 DNS 设置与 `dns.enhanced-mode`（fake-ip）是否冲突。
 
+### 启动参数（config/.env）
+
+监听地址、端口、子路径、反向代理从 `config/.env` 读取。
+该文件已 gitignore，模板 `.env.example` 在根目录：
+
+```powershell
+Copy-Item .env.example config/.env   # 首次部署
+```
+
+```ini
+# config/.env
+HOST=0.0.0.0        # 0.0.0.0 = 局域网可访问；只给本机用则填 127.0.0.1
+PORT=25500
+BASE_PATH=          # 挂在 /clash 下时填 /clash，直连留空
+TRUST_PROXY=        # 前面有 nginx 时填 loopback
+```
+
+优先级：**真实环境变量 > `config/.env` > 代码内默认值**。
+`ecosystem.config.js` 的 `env` 与 shell 里 `export` 的同名变量会覆盖文件。
+修改后需重启进程。
+
 ### 运行限制与安全开关
 
-以下环境变量都可选，不设时使用括号内的默认值：
+以下环境变量都可选，不设时使用括号内的默认值，常用的几项可写进 `config/.env`：
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
@@ -324,12 +345,14 @@ pnpm test
 ## 目录布局
 
 ```
+.env.example          启动参数模板（复制为 config/.env 后修改）
 resources/            内置资源（随仓库提交，只读）
   default.json        出厂配置基线
   rules/*.json        规则分组定义
   regions.json        地区识别关键词
   agent.json          拉取 UA 预设
 config/               运行时配置（已 gitignore）
+  .env                启动参数：HOST / PORT / BASE_PATH / TRUST_PROXY
   default.json        用户增量：删了哪些分组 + 哪些字段与出厂不同 + 自建分组
   rules.json          规则覆盖：只存改过的分组（与内置一致的不落盘）
 src/
@@ -370,16 +393,18 @@ test/
 - 与出厂值相同的字段一律不落盘，因此升级替换 `resources/` 后，未被覆盖的部分自动生效。
 - 新增规则文件重启即出现，无需任何「同步」操作；删除的分组在页面上可随时恢复。
 - 写路径可用 `CONFIG_PATH` / `RULES_PATH` 覆盖（测试 / 只读镜像等场景）。
-- 想恢复出厂配置：删掉 `config/` 目录，或在页面上点「恢复默认配置」。
+- 想恢复出厂配置：删掉 `config/default.json` 与 `config/rules.json`
+  （保留 `config/.env`，否则启动参数也一起丢了），或在页面上点「恢复默认配置」。
 
 ### 部署在反向代理后面
 
 若前面有 Nginx / Caddy，设置 `TRUST_PROXY` 后 `req.protocol` / `req.hostname`
 才会取到原始请求的值（生成配置页地址、写接口来源校验都依赖它）：
 
-```js
-// ecosystem.config.js -> env
-TRUST_PROXY: 'loopback',     // 只信任来自回环地址的代理头
+```ini
+# config/.env
+TRUST_PROXY=loopback     # 只信任来自回环地址的代理头
+HOST=127.0.0.1           # 同时只绑回环，外部只能走 nginx
 ```
 
 | `TRUST_PROXY` | 含义 |

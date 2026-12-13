@@ -1,8 +1,12 @@
 logs/
 node_modules/
 
-# 运行时配置：配置页保存写这里（含订阅地址 token），入库的只有 resources/default.json
+# 运行时配置：配置页保存写这里（含订阅地址 token）
+# 只有出厂资源 resources/ 与模板 .env.example 入库
 /config/
+
+# 根目录不应出现 .env（真实参数放 config/.env），出现时也不入库
+/.env
 
 # 本地真实订阅（可选）：存在时内核校验会额外跑一轮。
 # 含订阅地址与 token，绝不入库。

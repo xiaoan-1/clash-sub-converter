@@ -12,12 +12,13 @@ module.exports = {
 			max_memory_restart: '400M',
 			env: {
 				NODE_ENV: 'production',
-				PORT: 25500,
-				// 监听地址：服务器上与 nginx 同机部署，只绑回环 → 25500 对外不可达，
-				// 外部只能走 nginx 的 80/443，不会被绕过 HTTPS / 限流直连端口。
-				// ⚠️ 本机（Windows）调试想局域网直连时，改回 '0.0.0.0'。
-				// ⚠️ 若 app 跑在 Docker 里，nginx 那一跳不是回环地址，见下方 TRUST_PROXY。
-				HOST: '127.0.0.1',
+
+				// 部署参数由 config/.env 提供（模板：根目录 .env.example）：
+				//     HOST          监听地址
+				//     PORT          监听端口
+				//     BASE_PATH     子路径，如 /clash
+				//     TRUST_PROXY   反向代理信任策略
+
 				// 日志级别由 src/logger/ 读取：
 				//   LOG_LEVEL         写入 logs/app.log 的最低级别（默认 debug，即全量）
 				//   LOG_CONSOLE_LEVEL 输出到控制台的最低级别（默认 info）
@@ -34,22 +35,6 @@ module.exports = {
 				MAX_SUB_BYTES: String(32 * 1024 * 1024),
 				// 同时进行的转换请求数，超出返回 503 + Retry-After
 				MAX_CONCURRENT_CONVERTS: '4',
-
-				// ---- 反向代理 ----
-				// 部署在 Nginx / Caddy 后面时设置，req.protocol / req.hostname 才是原始值。
-				//   未设置/0/false 关闭       1/true 信任最近一跳（都按数字 1 处理）
-				//   loopback 只信任回环（推荐）  10.0.0.0/8 信任指定网段   数字 信任前 N 跳
-				// 与 nginx 同机 → 'loopback'；app 在 Docker 里 → 改用 '172.17.0.0/16' 或 '1'。
-				// ⚠️ 不要写布尔 true —— Express 里那是「信任所有跳」，来源可被伪造。
-				TRUST_PROXY: 'loopback',
-
-				// 部署子路径：服务挂在 http://域名/clash/ 下时设为 '/clash'，
-				// 此时 nginx 用【保留前缀】写法（proxy_pass 结尾带上同样的路径）：
-				//     location /clash { proxy_pass http://127.0.0.1:25500/clash; }
-				// 若挂在域名根下，这里留空 ''，nginx 写 proxy_pass http://127.0.0.1:25500;
-				// 前端资源引用已统一改为相对路径（./css/base.css、./api/config …），
-				// 所以两种部署方式都只要这一条 location，无需再单独转发静态资源。
-				BASE_PATH: '/clash',
 			},
 				// 注意：应用自带的日志写入 ./logs/app.log 与 ./logs/error.log（见 src/logger/）。
 			// PM2 自己的输出文件必须换成别的名字，否则两个写入方会交错破坏日志行。

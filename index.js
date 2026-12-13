@@ -1,3 +1,8 @@
+// 启动参数从 config/.env 加载，必须在读取 PORT / HOST / BASE_PATH / TRUST_PROXY
+// 之前执行 —— 这几个值在模块求值时固定。被 require 引入时不加载。
+const env = require('./src/config/env');
+if (require.main === module) env.apply();
+
 const express = require('express');
 const path = require('path');
 const logger = require('./src/logger');
@@ -306,7 +311,7 @@ process.on('uncaughtException', err => {
  * 启动成功后的启动信息（打印访问地址与关键部署参数）。
  */
 function onListening() {
-	// 部署子路径时把前缀一并打出来，免得照着终端里的地址去填 OpenClash 却是 404
+	// 部署子路径时把前缀一并打出来，终端里的地址可直接用于客户端配置
 	const p = BASE_PATH;
 	const addrs = listLocalAddresses();
 	// 本机回环地址永远可用，作为主示例；其余网卡地址在下方逐条列出。
@@ -334,6 +339,14 @@ function onListening() {
 
 	// 单份配置：配置页保存会直接写回这个文件
 	console.log(`   配置文件    ${CONFIG_PATH}`);
+	const args = env.summary;
+	console.log(
+		`   启动参数    ${
+			args.found
+				? `${args.path}（生效 ${args.applied.length} 项）`
+				: '未使用 config/.env，全部取默认值'
+		}`,
+	);
 	console.log(`   反向代理    ${TRUST_PROXY ? '已启用' : '未启用'}`);
 	console.log('');
 
@@ -352,6 +365,8 @@ function onListening() {
 		'console-level': logger.level.consoleName,
 		'trust-proxy': TRUST_PROXY,
 		'config-file': CONFIG_PATH,
+		// 启动参数文件与实际生效的项数
+		'env-file': args.found ? `${args.path}(${args.applied.length})` : '(未使用)',
 	});
 	bootLog.info('排查提示：完整流程日志在 logs/app.log，仅问题在 logs/error.log');
 }
